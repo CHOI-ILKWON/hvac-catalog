@@ -199,6 +199,8 @@ thead th.grp {
   text-align: center;
   border-bottom: 1px solid #3a4a6a;
 }
+thead th.grp.sched { background:#fde047; color:#1f2937; }
+td.sched-need span { color:#ea580c; font-size:10px; }
 thead th.grp-leaf {
   background: #2c3345;
 }
@@ -1173,6 +1175,115 @@ const DB = {
   ], data:[] },
 };
 
+// ════════════════════════════════════════
+// 장비일람표 표준세트 칸 (2026-12-08)
+//   기준: \\pd\energy\HVAC 검토\HVAC 장비 DB_261103.dwg (EQUIPMENT SCHEDULE-1~5, KL-HV-DW-0011~0015)
+//   카탈로그 값을 일람표 단위(CMH·W·kW·Ph/V/Hz)로 바꿔 「장비일람표」 묶음 칸으로 덧붙인다.
+//   카탈로그에 없는 칸은 null — 표에 주황 「필요」로 보이고, 카탈로그를 받으면 채운다. 값은 수정 가능.
+//   용량계산서 앱(hvac-calc)은 「장비일람표_…」 키를 읽는다 (선정 내보내기 JSON).
+// ════════════════════════════════════════
+const SCHED_LABEL = '장비일람표';
+const _n = v => (v === null || v === undefined || v === '' || v === '-' || isNaN(+v)) ? null : +v;
+const _r = (v, d) => v === null ? null : +(+v).toFixed(d);
+const _mul = (v, k, d) => { const x = _n(v); return x === null ? null : _r(x * k, d); };
+const _up = v => v == null || v === '' ? null : String(v).split('/')[0].trim().toUpperCase();
+const _pair = (a, b) => { const x = _n(a), y = _n(b); return x === null && y === null ? null : `${x ?? '-'}/${y ?? '-'}`; };
+// 전원 → 일람표 표기 Ph/V/Hz (DWG 표준세트: 1/220/60 · 3/380/60 · 3/220,380,440/60 · 3/220-380/60)
+function schedPower(s) {
+  if (s == null || s === '') return null;
+  const t = String(s).trim();
+  let m;
+  if ((m = t.match(/^(\d)\s*,\s*(?:\d\s*,\s*)?([\d\-\/]+)\s*,\s*(\d+)$/))) return `${m[1]}/${m[2]}/${m[3]}`; // 1,2,220,60 · 1,220,60
+  if ((m = t.match(/^(\d)\s*Ø\s*([\d\/\-]+)\s*V\s*(\d+)\s*Hz$/i))) return `${m[1]}/${m[2].replace(/\//g, ',')}/${m[3]}`; // 3Ø220/380/440V 60Hz
+  if ((m = t.match(/^([\d\-\/]+)\s*V\s*(\d)\s*~\s*,\s*(\d+)\s*Hz$/i))) return `${m[2]}/${m[1].replace(/\//g, ',')}/${m[3]}`; // 220-380V 3~,60Hz
+  if ((m = t.match(/^([\d\-]+)\s*V\s*~\s*,\s*(\d+)\s*Hz$/i))) return `1/${m[1]}/${m[2]}`;                  // 220V~,60Hz
+  if ((m = t.match(/^(단상|삼상)\s*([\d\-]+)\s*V\s*\/\s*(\d+)\s*Hz$/))) return `${m[1] === '단상' ? 1 : 3}/${m[2]}/${m[3]}`;
+  if ((m = t.match(/^(\d+)\s*,\s*(\d+)$/))) return `${m[1]}/${m[2]}`;                                     // 220,60 (V/Hz)
+  return t;
+}
+const _fanNo = v => { const m = String(v ?? '').match(/Ø\s*\d+/); return m ? m[0].replace(/\s/g, '') : null; };
+const _mount = v => /floor/i.test(v || '') ? 'AIR-COOLED, FLOOR MOUNTED' : /wall/i.test(v || '') ? 'AIR-COOLED, WALL MOUNTED' : (v ? 'AIR-COOLED, ' + String(v).toUpperCase() : 'AIR-COOLED');
+const _FAN_COLS = ['형식', '팬 번호', '동력 전달', '풍량(CMH)', '정압(Pa)', '동력(kW)', '전원(Ph/V/Hz)'];
+// 동력 전달 DIRECT — 표준세트의 인라인·천정형·벽부형 팬은 전부 DIRECT
+const _fan = type => g => [type, _fanNo(g('임펠러(mm)')), 'DIRECT', _n(g('최대풍량(m³/h)')), _n(g('최대정압(Pa)')), _mul(g('소비전력(W)'), 0.001, 3), schedPower(g('전원'))];
+const _pacCols = heat => ['형식', '팬 형식', '팬 풍량(CMH)', '팬 정압(mmAq)', '팬 모터(kW)', '냉방코일 형식', '냉방 용량(W)',
+  ...(heat ? ['난방코일 형식', '난방 용량(W)'] : []), '가습기 형식', '가습기 용량(kg/kW)',
+  '압축기 풍량(CMH)', '압축기 모터(kW)', '콤푸레샤', '냉매', '가스관(mm)', '액관(mm)', '동력(kW)', '전원(Ph/V/Hz)'];
+const _pac = heat => g => [_mount(g('형식(실내기)')), _up(g('실내기 송풍기_형식')), _mul(g('실내기 송풍기_풍량(㎥/min)'), 60, 0),
+  _n(g('실내기 송풍기_정압(mmAq)')), _mul(g('실내기 송풍기_전동기(W/대)'), 0.001, 3), 'D.X', _mul(g('냉방능력(kW)_표준'), 1000, 0),
+  ...(heat ? [null, _mul(g('난방능력(kW)_표준'), 1000, 0)] : []), null, null,
+  // 압축기 묶음 = DWG 「압축기: 풍량(CMH) · 모터(kW) · 콤푸레샤」 — 풍량은 실외기 팬풍량, 모터는 압축기 출력, 콤푸레샤는 압축기 형식
+  _mul(g('실외기 팬풍량(㎥/min)'), 60, 0), _n(g('실외기 압축기_출력(kW)')), _up(g('실외기 압축기_형식')), g('냉매종류') || null,
+  _n(g('배관경(mm)_가스관φ')), _n(g('배관경(mm)_액관φ')),
+  heat ? _pair(g('소비전력 냉방(kW)_최대'), g('소비전력 난방(kW)_최대')) : _n(g('소비전력 냉방(kW)_최대')), schedPower(g('실내기 전원(Ph,V,Hz)'))];
+const _cthIn = ['형식', '팬 형식', '팬 풍량(CMH)', '팬 정압(mmAq)', '팬 모터(kW)', '냉방코일 형식', '냉방 용량(W)', '난방코일 형식', '난방 용량(W)',
+  '가습기 형식', '가습기 용량(kg/kW)', '냉매', '가스관(mm)', '액관(mm)', '동력(kW)', '전원(Ph/V/Hz)'];
+const SCHED = {
+  // 항온항습기 — SCHEDULE-1 (실내기 · 실외기)
+  CTH_AIR: {
+    cols: [..._cthIn, '실외기 냉방 용량(W)', '실외기 압축기 형식', '실외기 압축기 모터(kW)', '응축기 형식', '응축기 팬풍량(CMH)', '응축기 모터(kW)'],
+    f: g => ['AIR-COOLED', _up(g('실내기_송풍기_형식')), _mul(g('실내기_송풍기_표준풍량(CMM)'), 60, 0), _n(g('실내기_송풍기_기외정압(mmAq)')), null,
+      'D.X', _mul(g('냉방능력(kW)'), 1000, 0), null, _mul(g('난방능력(kW)'), 1000, 0), null, null, g('냉매') || null, null, null,
+      _n(g('소비전력(kW)')), schedPower(g('전원')),
+      _mul(g('냉방능력(kW)'), 1000, 0), _up(g('실외기_압축기_형식')), _n(g('실외기_압축기_출력(kW)')), _up(g('실외기_송풍기_형식')),
+      _mul(g('실외기_송풍기_표준풍량(CMM)'), 60, 0), null],
+  },
+  CTH_WATER: {
+    cols: [..._cthIn, '압축기 형식', '압축기 모터(kW)'],
+    f: g => ['WATER-COOLED', _up(g('송풍기_형식')), _mul(g('송풍기_표준풍량(CMM)'), 60, 0), _n(g('송풍기_기외정압(mmAq)')), null,
+      'D.X', _mul(g('냉방능력(kW)'), 1000, 0), null, _mul(g('난방능력(kW)'), 1000, 0), null, null, g('냉매') || null, null, null,
+      _n(g('소비전력(kW)')), schedPower(g('전원')), _up(g('압축기_형식')), _n(g('압축기_출력(kW)'))],
+  },
+  // 패키지 에어컨 — SCHEDULE-1 (냉난방용 · 냉방용)
+  PAC:   { cols: _pacCols(true),  f: _pac(true) },
+  PAC_C: { cols: _pacCols(false), f: _pac(false) },
+  // 시스템에어컨 — SCHEDULE-2 실내기 · SCHEDULE-3 실외기
+  EHP: {
+    cols: ['형식', '냉방 용량(W)', '난방 용량(W)', '풍량(CMH)', '냉매', '가스관(mm)', '액관(mm)', '배수관', '동력(kW)', '전원(Ph/V/Hz)'],
+    f: g => [g('타입') || null, _mul(g('냉방(kW)'), 1000, 0), _mul(g('난방(kW)'), 1000, 0), _mul(g('풍량(CMM)_강'), 60, 0), g('냉매') || null,
+      _n(g('배관경(mm)_가스관')), _n(g('배관경(mm)_액관')), g('배관경(mm)_배수관') || null, _mul(g('소비전력(W)_냉방'), 0.001, 3), schedPower(g('전원(Ph,V,Hz)'))],
+  },
+  EHP_OUT: {
+    cols: ['냉방 용량(W)', '난방 용량(W)', '압축기 형식', '압축기 모터(kW)', '응축기 형식', '응축기 팬풍량(CMH)', '응축기 모터(kW)', '냉매', '동력(kW)', '전원(Ph/V/Hz)'],
+    f: g => [_mul(g('성능(kW)_냉방'), 1000, 0), _mul(g('성능(kW)_난방'), 1000, 0), _up(g('압축기_형식')), _n(g('압축기_출력(kW)')),
+      _up(g('송풍기_형식')), _mul(g('송풍기_풍량(CMM)'), 60, 0), _mul(g('송풍기_출력(W)'), 0.001, 3), g('냉매') || null,
+      _pair(g('소비전력(kW)_냉방'), g('소비전력(kW)_난방')), schedPower(g('전원(Ph,V,Hz)'))],
+  },
+  // 전열교환기 — SCHEDULE-3 환기 유니트 (강 노치)
+  HEX: {
+    cols: ['형식', '풍량(CMH)', '정압(Pa)', '동력(kW)', '전원(V/Hz)'],
+    f: g => ['HEAT EXCHANGER', _n(g('풍량(m³/h)_강')), _n(g('기외정압(Pa)_강')), _mul(g('소비전력(W)_강'), 0.001, 3), schedPower(g('전원(V,Hz)'))],
+  },
+  // 팬 — SCHEDULE-4 (풍량·정압은 카탈로그 최대값, 설계값은 용량계산서에서)
+  FAN_INLINE:  { cols: _FAN_COLS, f: _fan('DUCT IN-LINE FAN') },
+  FAN_CEILING: { cols: _FAN_COLS, f: _fan('CEILING FAN') },
+  FAN_WALL:    { cols: _FAN_COLS, f: _fan('WALL FAN') },
+  // 전기 라디에이터 · 급탕 가열기 — SCHEDULE-5 (유니트 히터는 이미 일람표 형식)
+  RADIATOR: {
+    cols: ['형식', '용량(kW)', '용량(kcal/h)', '크기(폭×높이×길이)', '전압(V)'],
+    f: g => ['ELEC.', _mul(g('소비전력(W)'), 0.001, 3), _n(g('열량(Kcal)')), g('규격 W×H×D(mm)') || null, _n(g('전압(V)'))],
+  },
+  WATER_HEATER: {
+    cols: ['형식', '용량(L)', '온수(mm)', '급수(mm)', '배수(mm)', '재질', '보온', '동력(kW)', '전원(Ph/V/Hz)'],
+    f: g => [g('타입') || null, _n(g('용량(L)')), _n(g('냉수/온수구경(A)')), _n(g('냉수/온수구경(A)')), null, null, null, _n(g('전력(kW)')), schedPower(g('전원'))],
+  },
+};
+(function applySched() {
+  Object.entries(SCHED).forEach(([k, s]) => {
+    const eq = DB[k]; if (!eq) return;
+    const keys = eq.cols.flatMap(c => c.children ? c.children.map(ch => c.label + '_' + ch) : [c.label]);
+    const at = Object.fromEntries(keys.map((x, i) => [x, i]));
+    eq.schedFrom = keys.length;
+    eq.cols.push({ label: SCHED_LABEL, children: s.cols, sched: true });
+    eq.data.forEach(r => {
+      const g = name => { if (!(name in at)) throw new Error(k + ' 열 없음: ' + name); return r[at[name]]; };
+      const v = s.f(g);
+      if (v.length !== s.cols.length) throw new Error(k + ' 일람표 칸 수 불일치');
+      r.push(...v);
+    });
+  });
+})();
+
 const MENU = [
   { group:"냉난방", items:[
     {key:"CTH_WATER", label:"CTH 항온항습기 수냉식"},
@@ -1336,7 +1447,7 @@ function buildThead(cols, skeys) {
   let li = 0;
   cols.forEach(c => {
     if (c.children && c.children.length) {
-      r1 += `<th class="grp" colspan="${c.children.length}">${esc(c.label)}</th>`;
+      r1 += `<th class="grp${c.sched ? ' sched' : ''}" colspan="${c.children.length}"${c.sched ? ' title="장비일람표 표준세트(HVAC 장비 DB_261103) 칸 — 주황 「필요」는 카탈로그에 값이 없는 칸"' : ''}>${esc(c.label)}</th>`;
       c.children.forEach(ch => {
         const { cls, ic } = badge(li);
         r2 += `<th class="sortable grp-leaf${cls}" onclick="clickSort(${li},event)">${esc(ch)}${ic}</th>`;
@@ -1361,7 +1472,7 @@ function buildTheadSimple(cols) {
   let r1 = '<tr>', r2 = '<tr>';
   cols.forEach(c => {
     if (c.children && c.children.length) {
-      r1 += `<th class="grp" colspan="${c.children.length}">${esc(c.label)}</th>`;
+      r1 += `<th class="grp${c.sched ? ' sched' : ''}" colspan="${c.children.length}"${c.sched ? ' title="장비일람표 표준세트(HVAC 장비 DB_261103) 칸 — 주황 「필요」는 카탈로그에 값이 없는 칸"' : ''}>${esc(c.label)}</th>`;
       c.children.forEach(ch => { r2 += `<th class="grp-leaf">${esc(ch)}</th>`; });
     } else {
       r1 += `<th class="grp-leaf" rowspan="2">${esc(c.label)}</th>`;
@@ -1417,8 +1528,10 @@ function render() {
       html += `<tr>
         <td class="ctr" style="color:#bbb;font-size:11px">${idx + 1}</td>
         <td class="ctr"><input type="checkbox" ${chk} onchange="toggleSel(${idx},this.checked)"></td>`;
-      row.forEach(cell => {
-        if (cell === null || cell === undefined || cell === '') {
+      row.forEach((cell, ci) => {
+        if ((cell === null || cell === undefined || cell === '') && eq.schedFrom != null && ci >= eq.schedFrom) {
+          html += `<td class="sched-need"><span>필요</span></td>`;
+        } else if (cell === null || cell === undefined || cell === '') {
           html += `<td><span style="color:#ccc">—</span></td>`;
         } else if (typeof cell === 'number') {
           html += `<td class="num">${cell.toLocaleString('ko-KR')}</td>`;
@@ -1596,8 +1709,10 @@ function renderSelPanel() {
       const row = eq.data[i];
       if (!row) return;
       html += '<tr>';
-      row.forEach(cell => {
-        if (cell === null || cell === undefined || cell === '') {
+      row.forEach((cell, ci) => {
+        if ((cell === null || cell === undefined || cell === '') && eq.schedFrom != null && ci >= eq.schedFrom) {
+          html += `<td class="sched-need"><span>필요</span></td>`;
+        } else if (cell === null || cell === undefined || cell === '') {
           html += `<td><span style="color:#ccc">—</span></td>`;
         } else if (typeof cell === 'number') {
           html += `<td class="num">${cell.toLocaleString('ko-KR')}</td>`;
