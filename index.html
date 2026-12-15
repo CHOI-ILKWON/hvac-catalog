@@ -1534,7 +1534,7 @@ function buildThead(cols, skeys) {
 
   const hasGrp = cols.some(c => c.children && c.children.length);
   if (!hasGrp) {
-    let tr = '<tr><th class="ctr" style="width:36px">#</th><th class="ctr" style="width:40px">선정</th><th class="ctr" style="width:40px" title="★ 사용 / ☆ 대체 — 눌러서 바꿈">사용</th>';
+    let tr = '<tr><th class="ctr" style="width:36px">#</th><th class="ctr" style="width:40px">선정<br><input type="checkbox" id="sel-all" onchange="toggleSelAll(this.checked)" title="화면에 보이는 장비 전체 선택 / 해제"></th><th class="ctr" style="width:40px" title="★ 사용 / ☆ 대체 — 눌러서 바꿈">사용</th>';
     let li = 0;
     cols.forEach(c => {
       const { cls, ic } = badge(li);
@@ -1544,7 +1544,7 @@ function buildThead(cols, skeys) {
     tr += '<th class="ctr" style="width:90px">액션</th></tr>';
     return `<thead>${tr}</thead>`;
   }
-  let r1 = '<tr><th class="ctr grp-leaf" rowspan="2" style="width:36px">#</th><th class="ctr grp-leaf" rowspan="2" style="width:40px">선정</th><th class="ctr grp-leaf" rowspan="2" style="width:40px" title="★ 사용 / ☆ 대체 — 눌러서 바꿈">사용</th>';
+  let r1 = '<tr><th class="ctr grp-leaf" rowspan="2" style="width:36px">#</th><th class="ctr grp-leaf" rowspan="2" style="width:40px">선정<br><input type="checkbox" id="sel-all" onchange="toggleSelAll(this.checked)" title="화면에 보이는 장비 전체 선택 / 해제"></th><th class="ctr grp-leaf" rowspan="2" style="width:40px" title="★ 사용 / ☆ 대체 — 눌러서 바꿈">사용</th>';
   let r2 = '<tr>';
   let li = 0;
   cols.forEach(c => {
@@ -1656,6 +1656,7 @@ function render() {
   html += `</tbody></table></div>
     <button class="btn btn-red add-btn" onclick="openAdd()">+ 장비 추가</button>`;
   content.innerHTML = html;
+  syncSelAll();
   renderSelPanel();
 }
 
@@ -1785,10 +1786,27 @@ function onOvClick(e) {
 // ════════════════════════════════════════
 // SELECTION
 // ════════════════════════════════════════
+// 전체 선택 — 지금 화면에 보이는 행(★ 필터·검색 적용)만. 다른 분류·숨은 행의 선정은 그대로
+function toggleSelAll(checked) {
+  if (!selections[curKey]) selections[curKey] = new Set();
+  const s = selections[curKey];
+  getFiltered().forEach(({ idx }) => checked ? s.add(idx) : s.delete(idx));
+  render();
+}
+function syncSelAll() {
+  const box = document.getElementById('sel-all'); if (!box) return;
+  const rows = getFiltered(), s = selections[curKey] || new Set();
+  const n = rows.filter(({ idx }) => s.has(idx)).length;
+  box.disabled = !rows.length;
+  box.checked = rows.length > 0 && n === rows.length;
+  box.indeterminate = n > 0 && n < rows.length;
+}
+
 function toggleSel(idx, checked) {
   if (!selections[curKey]) selections[curKey] = new Set();
   if (checked) selections[curKey].add(idx);
   else         selections[curKey].delete(idx);
+  syncSelAll();
   renderSelPanel();
 }
 
